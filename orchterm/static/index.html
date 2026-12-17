@@ -89,12 +89,14 @@
 <div id="terminal-overlay" class="terminal-overlay" hidden>
   <div class="terminal-window">
     <div class="terminal-bar">
-      <div class="terminal-title"><span class="term-dot"></span><span id="terminal-name">终端</span></div>
-      <div class="terminal-hint">点击终端区域后直接输入 · Esc 关闭</div>
+      <div class="terminal-title"><span class="term-dot"></span><span id="terminal-name">终端</span><span id="terminal-agent" class="terminal-agent" hidden></span></div>
+      <div class="terminal-hint">点击终端区域直接输入 · 滚轮回看历史 · 双击 Esc 关闭</div>
+      <button class="term-btn" id="terminal-copy" title="复制当前屏幕文本">复制</button>
       <button class="icon-btn terminal-close" id="terminal-close" aria-label="关闭终端">✕</button>
     </div>
     <div class="terminal-screen" id="terminal-screen" tabindex="0">
       <pre id="terminal-text"></pre>
+      <div id="terminal-scroll-hint" class="terminal-scroll-hint" hidden></div>
     </div>
     <textarea id="terminal-input" class="terminal-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
   </div>

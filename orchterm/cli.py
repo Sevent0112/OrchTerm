@@ -65,6 +65,16 @@ def cmd_serve(args) -> int:
     cfg = load_config()
     host = args.host or cfg.get("host", "127.0.0.1")
     port = args.port or cfg.get("port", 8787)
+    if _healthy(cfg) and not args.host and not args.port:
+        url = base_url(cfg)
+        print(f"OrchTerm 服务已在运行：{url}")
+        if not args.daemon and not args.no_browser and os.environ.get("DISPLAY"):
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception:
+                pass
+        return 0
     if args.daemon:
         os.environ.setdefault("ORCHTERM_DAEMON", "1")
         import uvicorn
@@ -222,6 +232,9 @@ def cmd_new(args) -> int:
     term = data["terminal"]
     if args.detach:
         print(f"{term['name']}\t{term['id']}\t{term['cwd']}")
+        return 0
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print(f"终端 {term['name']} 已在后台创建（当前不是交互式终端，未附加）。稍后可执行：orchterm attach {term['name']}")
         return 0
     return attach_terminal(term["name"], cfg)
 

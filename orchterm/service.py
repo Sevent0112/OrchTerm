@@ -212,12 +212,15 @@ class Service:
     def terminal(self, target: str):
         return self.terminals.get(target)
 
-    def terminal_input(self, target: str, data: str | None = None, key: str | None = None) -> tuple[bool, str]:
+    def terminal_input(self, target: str, data: str | None = None, key: str | None = None,
+                       paste: str | None = None) -> tuple[bool, str]:
         t = self.terminals.get(target)
         if not t or not t.alive:
             return False, "终端不存在或已结束"
         try:
-            if key:
+            if paste is not None:
+                t.paste_text(paste)
+            elif key:
                 t.send_keys(key)
             elif data is not None:
                 t.write(data.encode())
@@ -234,11 +237,11 @@ class Service:
         t.resize(cols, rows)
         return True
 
-    def terminal_screen(self, target: str) -> dict | None:
+    def terminal_screen(self, target: str, scroll: int = 0) -> dict | None:
         t = self.terminals.get(target)
         if not t:
             return None
-        snap = t.snapshot()
+        snap = t.snapshot(scroll=scroll)
         snap.update({"id": t.id, "name": t.name})
         return snap
 

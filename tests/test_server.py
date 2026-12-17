@@ -114,4 +114,19 @@ def test_api_terminal_input_and_validation(home, tmp_path):
         assert client.post("/api/sessions/nope/terminate").status_code == 400
         assert client.post("/api/terminals", json={"cwd": "/definitely/not/here"}).status_code == 400
         assert client.get("/api/terminals/nope/screen").status_code == 404
+        r = client.post("/api/terminals", json={"cwd": str(tmp_path), "command": "no-such-cmd-xyz"})
+        assert r.status_code == 400 and "找不到命令" in r.json()["message"]
+        # 粘贴与回看历史参数
+        r = client.post("/api/terminals", json={"cwd": str(tmp_path),
+                                                "command": 'bash -c "for i in $(seq 1 40); do echo h-$i; done; read x; echo got:$x > out2.txt; sleep 20"'})
+        tid2 = r.json()["terminal"]["id"]
+        assert wait_until(lambda: any("h-40" in l for l in client.get(f"/api/terminals/{tid2}/screen").json()["lines"]))
+        snap = client.get(f"/api/terminals/{tid2}/screen?scroll=999").json()
+        assert snap["scroll"] == snap["max_scroll"] and snap["max_scroll"] >= 8 and snap["cursor"] == [-1, -1]
+        assert "rich" in snap
+        assert client.post(f"/api/terminals/{tid2}/input", json={"paste": "pv"}).json()["ok"]
+        assert client.post(f"/api/terminals/{tid2}/input", json={"key": "enter"}).json()["ok"]
+        out2 = tmp_path / "out2.txt"
+        assert wait_until(lambda: out2.exists() and "got:pv" in out2.read_text())
+        assert client.delete(f"/api/terminals/{tid2}").json()["ok"]
         assert client.delete(f"/api/terminals/{tid}").json()["ok"]

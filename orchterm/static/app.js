@@ -201,6 +201,7 @@ function render() {
   renderFilters();
   renderList();
   renderDetail();
+  if (S.term.id) updateTerminalAgent();
 }
 
 function renderSummary() {
@@ -644,7 +645,7 @@ function modalHelp() {
     ['中断', 'i'], ['终止会话', 'x'], ['重命名', 'r'], ['任务组', 'g'], ['忽略 / 恢复提醒', 'm'],
     ['状态过滤', '1 2 3 4 / 0'], ['按类型过滤', 'f'], ['按任务组过滤', 't'], ['搜索', '/'],
     ['清除过滤', 'Esc'], ['刷新', 'R'], ['导出', 'e'], ['任务编排', 'o'], ['帮助', '?'],
-    ['鼠标右键菜单', '在会话行上右键'],
+    ['新建托管终端', 'n'], ['鼠标右键菜单', '在会话行上右键'],
   ];
   openModal({
     title: '快捷键',
@@ -656,23 +657,44 @@ function modalHelp() {
 }
 
 function modalNewTerminal() {
-  const cwd = (sessions()[0] && sessions()[0].cwd) || '';
+  const knownCwds = Array.from(new Set([
+    ...sessions().map((s) => s.cwd),
+    ...terminals().map((t) => t.cwd),
+  ].filter(Boolean))).slice(0, 20);
+  const cwd = (sessions()[0] && sessions()[0].cwd) || (terminals()[0] && terminals()[0].cwd) || '';
+  const presets = [
+    ['', '交互式 shell'],
+    ['claude', 'Claude Code'],
+    ['codex', 'OpenAI Codex'],
+    ['copilot', 'GitHub Copilot CLI'],
+    ['opencode', 'OpenCode'],
+    ['__custom__', '自定义命令…'],
+  ];
   openModal({
     title: '新建托管终端',
-    bodyHtml: `<label>名称（可选）</label><input type="text" id="nt-name" placeholder="例如：work" autocomplete="off">
-      <label>工作目录</label><input type="text" id="nt-cwd" value="${esc(cwd)}" placeholder="/path/to/project" autocomplete="off">
-      <label>启动命令（可选，留空则打开交互式 shell）</label><input type="text" id="nt-command" placeholder="例如：claude 或 bash -l" autocomplete="off">`,
+    bodyHtml: `<label>预设</label>
+      <select id="nt-preset">${presets.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      <label>名称（可选）</label><input type="text" id="nt-name" placeholder="例如：work" autocomplete="off">
+      <label>工作目录</label><input type="text" id="nt-cwd" list="nt-cwd-list" value="${esc(cwd)}" placeholder="/path/to/project" autocomplete="off">
+      <datalist id="nt-cwd-list">${knownCwds.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+      <label>启动命令</label><input type="text" id="nt-command" placeholder="留空打开交互式 shell" autocomplete="off">`,
     buttons: [
       { label: '取消 (Esc)', onClick: closeModal },
       { label: '创建并打开', cls: 'primary-btn', onClick: create },
     ],
   });
-  $('#nt-command').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } });
+  const preset = $('#nt-preset');
+  const cmd = $('#nt-command');
+  preset.addEventListener('change', () => {
+    if (preset.value === '__custom__') { cmd.focus(); return; }
+    cmd.value = preset.value;
+  });
+  cmd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } });
   async function create() {
     const body = {
       name: $('#nt-name').value.trim() || null,
       cwd: $('#nt-cwd').value.trim() || null,
-      command: $('#nt-command').value.trim() || null,
+      command: cmd.value.trim() || null,
     };
     try {
       const r = await fetch('/api/terminals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -689,23 +711,117 @@ function modalNewTerminal() {
 
 /* ---------- terminal overlay ---------- */
 
+const ANSI_COLORS = {
+  black: '#1b1e26', red: '#e06c75', green: '#98c379', brown: '#d19a66', blue: '#61afef',
+  magenta: '#c678dd', cyan: '#56b6c2', white: '#d7dae0',
+  brightblack: '#5c6370', brightred: '#ff7b86', brightgreen: '#b5e890', brightbrown: '#e5c07b',
+  brightblue: '#7cc4ff', brightmagenta: '#de9bf0', brightcyan: '#7fd6e2', brightwhite: '#ffffff',
+};
+
+function colorCss(c, fallback) {
+  if (!c || c === 'default') return fallback;
+  if (ANSI_COLORS[c]) return ANSI_COLORS[c];
+  if (/^[0-9a-fA-F]{6}$/.test(c)) return '#' + c;
+  return fallback;
+}
+
+function charWidth(ch) {
+  const code = ch.codePointAt(0);
+  const wide = (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe4f) || (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff);
+  return wide ? 2 : 1;
+}
+
+function runStyle(fg, bg, flags) {
+  let f = colorCss(fg, ''), b = colorCss(bg, '');
+  if (flags & 4) {  // reverse video
+    const nf = b || '#dfe3ea', nb = f || '#0f1115';
+    f = nf; b = nb;
+  }
+  const parts = [];
+  if (f) parts.push(`color:${f}`);
+  if (b) parts.push(`background:${b}`);
+  if (flags & 1) parts.push('font-weight:700');
+  if (flags & 2) parts.push('text-decoration:underline');
+  if (flags & 8) parts.push('font-style:italic');
+  if (flags & 16) parts.push('text-decoration:line-through');
+  return parts.join(';');
+}
+
+function spanHtml(text, style) {
+  return style ? `<span style="${style}">${esc(text)}</span>` : esc(text);
+}
+
+function renderScreenHtml(snap) {
+  const [cx, cy] = snap.cursor || [-1, -1];
+  if (!snap.rich) {
+    return (snap.lines || []).map((line, y) => (y === cy ? esc(line) : esc(line))).join('\n');
+  }
+  const out = [];
+  for (let y = 0; y < snap.rich.length; y++) {
+    const runs = snap.rich[y] || [];
+    let html = '';
+    let col = 0;
+    let cursorDone = false;
+    for (const [text, fg, bg, flags] of runs) {
+      const style = runStyle(fg, bg, flags);
+      let buf = '';
+      for (const ch of text) {
+        if (y === cy && !cursorDone && col >= cx) {
+          if (buf) { html += spanHtml(buf, style); buf = ''; }
+          if (col > cx) html += ' '.repeat(col - cx);
+          html += `<span class="cursor">${esc(ch)}</span>`;
+          cursorDone = true;
+          col += charWidth(ch);
+          continue;
+        }
+        buf += ch;
+        col += charWidth(ch);
+      }
+      if (buf) html += spanHtml(buf, style);
+    }
+    if (y === cy && !cursorDone) {
+      html += ' '.repeat(Math.max(0, cx - col)) + '<span class="cursor"> </span>';
+    }
+    out.push(html);
+  }
+  return out.join('\n');
+}
+
+function updateTerminalAgent() {
+  const badge = $('#terminal-agent');
+  if (!S.term.id) { badge.hidden = true; return; }
+  const s = sessions().find((x) => x.term_id === S.term.id && x.alive) ||
+            sessions().find((x) => x.term_id === S.term.id);
+  if (!s) { badge.hidden = true; return; }
+  badge.hidden = false;
+  badge.className = `terminal-agent st-${s.status}`;
+  badge.innerHTML = `<span class="dot"></span>${esc(s.agent_type)} · ${esc(s.status_label)}`;
+}
+
 async function openTerminal(id, name) {
   S.term.id = id;
   S.term.name = name || '';
+  S.term.scroll = 0;
+  S.term.lastSnap = null;
   $('#terminal-name').textContent = name || '终端';
   $('#terminal-overlay').hidden = false;
   $('#terminal-text').textContent = '';
+  updateTerminalAgent();
   await fitTerminal();
   focusTerminalInput();
   pollScreen();
   if (S.term.timer) clearInterval(S.term.timer);
-  S.term.timer = setInterval(pollScreen, 220);
+  S.term.timer = setInterval(pollScreen, 200);
 }
 
 function closeTerminal() {
   if (S.term.timer) clearInterval(S.term.timer);
   S.term.timer = null;
   S.term.id = null;
+  S.term.lastSnap = null;
   $('#terminal-overlay').hidden = true;
 }
 
@@ -732,43 +848,35 @@ async function pollScreen() {
   if (!S.term.id || S.term.polling) return;
   S.term.polling = true;
   const id = S.term.id;
+  const scroll = S.term.scroll || 0;
   try {
-    const r = await fetch(`/api/terminals/${encodeURIComponent(id)}/screen`, { cache: 'no-store' });
+    const r = await fetch(`/api/terminals/${encodeURIComponent(id)}/screen?scroll=${scroll}`, { cache: 'no-store' });
     if (!r.ok) {
       if (S.term.id === id) {
-        const el = $('#terminal-text');
-        el.innerHTML = '<span style="color:#8b93a1">终端已结束，或已不可用。</span>';
+        $('#terminal-text').innerHTML = '<span style="color:#8b93a1">终端已结束，或已不可用。</span>';
+        $('#terminal-scroll-hint').hidden = true;
       }
       return;
     }
     const snap = await r.json();
     if (S.term.id !== id) return;
-    if (!snap.alive) {
-      $('#terminal-text').innerHTML = renderScreenHtml(snap) + '\n<span style="color:#8b93a1">[终端进程已退出]</span>';
-      return;
+    S.term.lastSnap = snap;
+    S.term.scroll = snap.scroll || 0;
+    S.term.maxScroll = snap.max_scroll || 0;
+    let html = renderScreenHtml(snap);
+    if (!snap.alive) html += '\n<span style="color:#8b93a1">[终端进程已退出]</span>';
+    $('#terminal-text').innerHTML = html;
+    const hint = $('#terminal-scroll-hint');
+    if (S.term.scroll > 0) {
+      hint.hidden = false;
+      hint.textContent = `回看历史 · 距底部 ${S.term.scroll} 行（滚轮向下或按任意键返回）`;
+    } else {
+      hint.hidden = true;
     }
-    $('#terminal-text').innerHTML = renderScreenHtml(snap);
+    updateTerminalAgent();
   } catch (e) { /* ignore */ } finally {
     S.term.polling = false;
   }
-}
-
-function renderScreenHtml(snap) {
-  const lines = snap.lines || [];
-  const [cx, cy] = snap.cursor || [0, 0];
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i] || '';
-    if (i === cy) {
-      const before = line.slice(0, cx);
-      const at = line.slice(cx, cx + 1) || ' ';
-      const after = line.slice(cx + 1);
-      out.push(esc(before) + `<span class="cursor">${esc(at)}</span>` + esc(after));
-    } else {
-      out.push(esc(line));
-    }
-  }
-  return out.join('\n');
 }
 
 async function sendTerminal(body) {
@@ -783,21 +891,36 @@ async function sendTerminal(body) {
 }
 
 const TERM_KEYS = {
-  Enter: 'enter', Backspace: 'backspace', Tab: 'tab', Escape: 'escape',
+  Enter: 'enter', Backspace: 'backspace', Tab: 'tab', Escape: 'escape', Delete: 'delete', Insert: 'insert',
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
+  F1: 'f1', F2: 'f2', F3: 'f3', F4: 'f4', F5: 'f5', F6: 'f6',
+  F7: 'f7', F8: 'f8', F9: 'f9', F10: 'f10', F11: 'f11', F12: 'f12',
 };
-const TERM_CTRL = ['c', 'd', 'z', 'l', 'a', 'e', 'u', 'k'];
+const TERM_CTRL_NAV = { ArrowUp: 'ctrl-up', ArrowDown: 'ctrl-down', ArrowLeft: 'ctrl-left', ArrowRight: 'ctrl-right', Home: 'ctrl-home', End: 'ctrl-end' };
 
 function onTerminalKeydown(e) {
   if (!S.term.id) return;
   if (e.isComposing) return;
-  if (e.ctrlKey && !e.altKey && !e.metaKey && TERM_CTRL.includes(e.key.toLowerCase())) {
+  // 回看历史时任意键先返回实时屏幕
+  if (S.term.scroll > 0 && e.key !== 'Shift') {
     e.preventDefault();
-    sendTerminal({ key: 'ctrl-' + e.key.toLowerCase() });
+    S.term.scroll = 0;
+    pollScreen();
     return;
   }
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // Ctrl+Shift+C / Ctrl+Shift+V 交给浏览器复制粘贴
+  if (e.ctrlKey && e.shiftKey) return;
+  if (e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (TERM_CTRL_NAV[e.key]) { e.preventDefault(); sendTerminal({ key: TERM_CTRL_NAV[e.key] }); return; }
+    if (/^[a-zA-Z]$/.test(e.key)) { e.preventDefault(); sendTerminal({ key: 'ctrl-' + e.key.toLowerCase() }); return; }
+    return;
+  }
+  if (e.metaKey) return;
+  if (e.altKey) {
+    if (e.key.length === 1) { e.preventDefault(); sendTerminal({ data: '\x1b' + e.key }); }
+    return;
+  }
   if (e.key === 'Escape') {
     e.preventDefault();
     const now = Date.now();
@@ -805,6 +928,7 @@ function onTerminalKeydown(e) {
     else { S.term.lastEsc = now; sendTerminal({ key: 'escape' }); }
     return;
   }
+  if (e.shiftKey && e.key === 'Tab') { e.preventDefault(); sendTerminal({ key: 'shift-tab' }); return; }
   if (TERM_KEYS[e.key]) {
     e.preventDefault();
     sendTerminal({ key: TERM_KEYS[e.key] });
@@ -821,7 +945,28 @@ function onTerminalPaste(e) {
   const text = (e.clipboardData || window.clipboardData).getData('text');
   if (text) {
     e.preventDefault();
-    sendTerminal({ data: text.replace(/\r?\n/g, '\r') });
+    if (S.term.scroll > 0) { S.term.scroll = 0; }
+    sendTerminal({ paste: text });
+  }
+}
+
+function onTerminalWheel(e) {
+  if (!S.term.id) return;
+  e.preventDefault();
+  const step = e.deltaMode === 1 ? 3 : Math.max(1, Math.min(10, Math.round(Math.abs(e.deltaY) / 40) || 1));
+  if (e.deltaY < 0) S.term.scroll = Math.min(S.term.maxScroll || 0, (S.term.scroll || 0) + step);
+  else S.term.scroll = Math.max(0, (S.term.scroll || 0) - step);
+  pollScreen();
+}
+
+function copyTerminalScreen() {
+  const snap = S.term.lastSnap;
+  if (!snap) return;
+  const text = (snap.lines || []).map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n+$/, '');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => toast('已复制当前屏幕文本'), () => toast('复制失败', true));
+  } else {
+    toast('当前浏览器不支持剪贴板 API', true);
   }
 }
 
@@ -891,6 +1036,7 @@ async function onGlobalKeydown(e) {
     case 'R': loadState(); act('POST', '/api/refresh'); break;
     case 'e': downloadExport(); break;
     case 'o': modalOrchestration(); break;
+    case 'n': modalNewTerminal(); break;
     case '?': modalHelp(); break;
     default: break;
   }
@@ -1086,7 +1232,9 @@ function bindEvents() {
   $('#btn-new-terminal').addEventListener('click', modalNewTerminal);
 
   $('#terminal-close').addEventListener('click', closeTerminal);
+  $('#terminal-copy').addEventListener('click', copyTerminalScreen);
   $('#terminal-screen').addEventListener('click', focusTerminalInput);
+  $('#terminal-screen').addEventListener('wheel', onTerminalWheel, { passive: false });
   const termInput = $('#terminal-input');
   termInput.addEventListener('keydown', onTerminalKeydown);
   termInput.addEventListener('paste', onTerminalPaste);

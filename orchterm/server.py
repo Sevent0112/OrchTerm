@@ -238,7 +238,9 @@ def create_app(service: Service | None = None) -> FastAPI:
     @app.post("/api/terminals/{target:path}/input")
     async def terminal_input(target: str, request: Request):
         body = await request.json()
-        ok, msg = await asyncio.to_thread(svc().terminal_input, target, body.get("data"), body.get("key"))
+        ok, msg = await asyncio.to_thread(
+            svc().terminal_input, target, body.get("data"), body.get("key"), body.get("paste")
+        )
         return _result(ok, msg)
 
     @app.post("/api/terminals/{target:path}/resize")
@@ -248,8 +250,8 @@ def create_app(service: Service | None = None) -> FastAPI:
         return _result(ok, "ok" if ok else "终端不存在")
 
     @app.get("/api/terminals/{target:path}/screen")
-    async def terminal_screen(target: str):
-        snap = await asyncio.to_thread(svc().terminal_screen, target)
+    async def terminal_screen(target: str, scroll: int = Query(0)):
+        snap = await asyncio.to_thread(svc().terminal_screen, target, scroll)
         if snap is None:
             raise HTTPException(status_code=404, detail="终端不存在")
         return snap

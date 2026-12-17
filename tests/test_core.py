@@ -284,3 +284,45 @@ def test_config_defaults_and_override(home):
     assert cfg["notifications"]["desktop"] is False
     assert cfg["notifications"]["webhook_url"] is None
     assert len(cfg["agent_rules"]) == 4
+
+
+def test_terminal_colors_scrollback_and_paste(home, tmp_path):
+    mgr = TerminalManager()
+    t = mgr.create(name="color", cwd=str(tmp_path), command=[
+        "bash", "-c",
+        r'printf "\033[31mRED\033[0m \033[1;44mBLUE\033[0m\r\n"; for i in $(seq 1 40); do echo "hist-$i"; done; read x; echo "got:$x" > out.txt; sleep 20',
+    ])
+    assert wait_until(lambda: any("hist-40" in line for line in t.snapshot()["lines"]))
+
+    snap = t.snapshot()
+    all_snaps = [snap, t.snapshot(scroll=snap["max_scroll"])]
+    flat = [(seg[0], seg[1], seg[2], seg[3]) for sn in all_snaps for row in sn["rich"] for seg in row]
+    assert any("RED" in txt and fg == "red" for txt, fg, bg, fl in flat), flat[:10]
+    assert any("BLUE" in txt and bg == "blue" and (fl & 1) for txt, fg, bg, fl in flat), flat[:10]
+
+    # 回看历史
+    assert snap["max_scroll"] >= 8
+    back = t.snapshot(scroll=5)
+    assert back["scroll"] == 5
+    assert back["cursor"] == [-1, -1]
+    assert back["lines"] != snap["lines"]
+    assert any("hist-" in line for line in back["lines"])
+    # 回看超过上限时被钳制
+    assert t.snapshot(scroll=99999)["scroll"] == snap["max_scroll"]
+
+    # 粘贴 + 回车
+    t.paste_text("pasted-text")
+    t.send_keys("enter")
+    assert wait_until(lambda: (tmp_path / "out.txt").exists() and "got:pasted-text" in (tmp_path / "out.txt").read_text())
+
+    # 动态 ctrl 键
+    t.send_keys("ctrl-c")
+    mgr.kill("color")
+
+
+def test_create_terminal_rejects_unknown_command(home, tmp_path):
+    svc = Service()
+    with pytest.raises(ValueError):
+        svc.create_terminal(cwd=str(tmp_path), command=["definitely-not-a-real-binary-xyz"])
+    with pytest.raises(ValueError):
+        svc.create_terminal(cwd="/definitely/not/here")

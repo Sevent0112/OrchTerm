@@ -232,6 +232,16 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 2px 6
 .terminal-screen pre { margin: 0; font-family: var(--mono); font-size: 13px; line-height: 1.38; color: #dfe3ea; white-space: pre; overflow: hidden; }
 .terminal-screen .cursor { background: #e8eaf0; color: #0f1115; }
 .terminal-hidden-input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; }
+.terminal-agent { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 550; background: #262a33; color: #c9ced8; }
+.terminal-agent .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.terminal-agent.st-running { color: #6ee7a0; }
+.terminal-agent.st-waiting { color: #fbbf5c; background: #3a2f1c; }
+.terminal-agent.st-completed { color: #9aa1ad; }
+.terminal-agent.st-error { color: #ff8a8a; background: #3a1f1f; }
+.term-btn { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid #2e3340; background: transparent; color: #aeb5c2; font-size: 12px; cursor: pointer; transition: all .12s; }
+.term-btn:hover { background: #262a33; color: #fff; }
+.terminal-screen { position: relative; }
+.terminal-scroll-hint { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: #262a33; color: #e5e8ef; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid #363c4a; pointer-events: none; }
 
 /* ---------- toast ---------- */
 .toast-root { position: fixed; right: 20px; bottom: 20px; z-index: 70; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
