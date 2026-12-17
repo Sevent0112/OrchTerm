@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orchterm"
+version = "0.5.0"
+description = "OrchTerm — 自带托管终端的多 Agent 工作台（终端本体 + Web 工作台）"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "psutil>=5.9", "httpx>=0.27", "pyte>=0.8"]
+
+[project.scripts]
+orchterm = "orchterm.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["orchterm*"]
+
+[tool.setuptools.package-data]
+orchterm = ["static/*"]

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrchTerm · 多 Agent 终端工作台</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div>
+        <div class="brand-name">OrchTerm</div>
+        <div class="brand-sub">多 Agent 终端工作台</div>
+      </div>
+    </div>
+    <nav class="summary" id="summary" aria-label="状态汇总"></nav>
+    <div class="top-actions">
+      <button class="icon-btn" id="btn-refresh" title="刷新 (R)" aria-label="刷新">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>
+      </button>
+      <button class="ghost-btn" id="btn-orchestration" title="任务编排 (o)">编排</button>
+      <button class="ghost-btn" id="btn-export" title="导出 (e)">导出</button>
+      <button class="ghost-btn" id="btn-help" title="快捷键 (?)">帮助</button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <section class="workspace">
+    <div class="toolbar">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="agents" role="tab">Agent 会话</button>
+        <button class="tab" data-tab="terminals" role="tab">终端</button>
+      </div>
+      <div class="toolbar-right">
+        <div class="search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="search" type="text" placeholder="搜索目录、标签或类型  /" autocomplete="off">
+        </div>
+        <select id="filter-agent" title="按 Agent 类型过滤"><option value="">全部类型</option></select>
+        <select id="filter-group" title="按任务组过滤"><option value="">全部任务组</option></select>
+        <button class="primary-btn" id="btn-new-terminal" title="新建托管终端">＋ 新建终端</button>
+      </div>
+    </div>
+
+    <div id="agents-view">
+      <div class="list-card">
+        <div class="list-head" id="list-head">
+          <div class="col col-status sortable" data-sort="status">状态</div>
+          <div class="col col-agent sortable" data-sort="agent">Agent 类型</div>
+          <div class="col col-name sortable" data-sort="cwd">标签 / 工作目录</div>
+          <div class="col col-loc sortable" data-sort="location">终端位置</div>
+          <div class="col col-time sortable" data-sort="last_activity">最后活动</div>
+          <div class="col col-src sortable" data-sort="source">来源</div>
+        </div>
+        <div class="list-body" id="session-list"></div>
+      </div>
+    </div>
+
+    <div id="terminals-view" hidden>
+      <div class="list-card">
+        <div class="term-list-head">
+          <div>名称</div><div>状态</div><div>工作目录</div><div>启动时间</div><div></div>
+        </div>
+        <div id="terminal-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="detail" id="detail" aria-label="会话详情"></aside>
+</main>
+
+<div id="context-menu" class="context-menu" hidden></div>
+
+<div id="modal-root" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title" id="modal-title"></div>
+      <button class="icon-btn modal-close" id="modal-close" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+
+<div id="terminal-overlay" class="terminal-overlay" hidden>
+  <div class="terminal-window">
+    <div class="terminal-bar">
+      <div class="terminal-title"><span class="term-dot"></span><span id="terminal-name">终端</span></div>
+      <div class="terminal-hint">点击终端区域后直接输入 · Esc 关闭</div>
+      <button class="icon-btn terminal-close" id="terminal-close" aria-label="关闭终端">✕</button>
+    </div>
+    <div class="terminal-screen" id="terminal-screen" tabindex="0">
+      <pre id="terminal-text"></pre>
+    </div>
+    <textarea id="terminal-input" class="terminal-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+  </div>
+</div>
+
+<div id="toast-root" class="toast-root"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
