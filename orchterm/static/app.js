@@ -15,6 +15,7 @@ const S = {
   query: '',
   sort: { field: 'last_activity', desc: true },
   history: [],
+  commands: [],
   historyFor: null,
   ctxItems: [],
   ctxIndex: -1,
@@ -185,11 +186,16 @@ function selectedSession() {
 async function loadHistory(id) {
   S.historyFor = id;
   S.history = [];
+  S.commands = [];
   if (!id) return;
   try {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/history`);
+    const [r, c] = await Promise.all([
+      fetch(`/api/sessions/${encodeURIComponent(id)}/history`),
+      fetch(`/api/sessions/${encodeURIComponent(id)}/commands`),
+    ]);
     if (S.historyFor !== id) return;
     S.history = await r.json();
+    S.commands = await c.json();
     renderDetail();
   } catch (e) { /* ignore */ }
 }
@@ -332,6 +338,12 @@ function renderDetail() {
   }
   const canOpenTerm = !!s.term_id;
   const hist = (S.historyFor === s.id ? S.history : []).slice(0, 8);
+  const cmds = (S.historyFor === s.id ? S.commands : []).slice(0, 5);
+  const cmdHtml = cmds.length ? cmds.map((c) => `<div class="tl-item">
+      <span class="tl-time">${fmtClockSec(c.ts)}</span>
+      <span class="tl-label" style="font-family:var(--mono);font-size:12px;word-break:break-all">${esc(c.command)}</span>
+      <span class="tl-src">${c.ok ? '' : '失败'}</span>
+    </div>`).join('') : '';
   const histHtml = hist.length ? hist.map((h) => {
     const m = STATUS_META[h.status] || STATUS_META.completed;
     return `<div class="tl-item">
@@ -372,6 +384,7 @@ function renderDetail() {
         ${s.detail ? `<dt>备注</dt><dd>${esc(s.detail)}</dd>` : ''}
       </dl>
     </div>
+    ${cmdHtml ? `<div class="detail-section"><div class="section-title">最近指令</div><div class="timeline">${cmdHtml}</div></div>` : ''}
     <div class="detail-section">
       <div class="section-title">状态历史</div>
       <div class="timeline">${histHtml}</div>

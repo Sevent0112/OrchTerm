@@ -199,6 +199,9 @@ class Service:
     def session_history(self, session_id: str, limit: int = 30) -> list[dict]:
         return self.store.status_history(session_id, limit=limit)
 
+    def session_commands(self, session_id: str, limit: int = 20) -> list[dict]:
+        return [c for c in self.store.command_history(500) if c["session_id"] == session_id][:limit]
+
     # ---------- terminals ----------
 
     def create_terminal(self, name: str | None = None, cwd: str | None = None,

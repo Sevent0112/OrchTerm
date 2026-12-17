@@ -182,6 +182,10 @@ def create_app(service: Service | None = None) -> FastAPI:
     async def session_history(sid: str):
         return await asyncio.to_thread(svc().session_history, sid, 30)
 
+    @app.get("/api/sessions/{sid:path}/commands")
+    async def session_commands(sid: str):
+        return await asyncio.to_thread(svc().session_commands, sid, 20)
+
     @app.post("/api/groups")
     async def group_create(request: Request):
         body = await request.json()

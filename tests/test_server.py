@@ -76,6 +76,8 @@ def test_api_terminal_and_session_flow(home, tmp_path):
         # 历史
         hist = client.get(f"/api/sessions/{sid}/history").json()
         assert any(h["status"] in ("running", "waiting") for h in hist)
+        cmds = client.get(f"/api/sessions/{sid}/commands").json()
+        assert cmds and cmds[0]["command"] == "hello-api" and cmds[0]["ok"] == 1
 
         # 上报
         assert client.post("/api/report", json={"status": "waiting", "pid": s["pid"], "detail": "api"}).json()["ok"]
