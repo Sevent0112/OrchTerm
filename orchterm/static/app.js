@@ -1268,7 +1268,6 @@ function renderNode(win, node) {
   const div = document.createElement('div');
   div.className = 'split ' + (node.dir === 'row' ? 'row' : 'col');
   const refs = node.children.map((c) => renderNode(win, c));
-  let k = 0;
   node.children.forEach((c, i) => {
     refs[i].style.flex = `${node.sizes[i]} 1 0%`;
     div.appendChild(refs[i]);
@@ -1278,7 +1277,6 @@ function renderNode(win, node) {
       divider.addEventListener('pointerdown', (e) => startDrag(e, div, node));
       div.appendChild(divider);
     }
-    k++;
   });
   return div;
 }
@@ -1290,9 +1288,7 @@ function startDrag(e, container, node) {
   const total = isRow ? rect.width : rect.height;
   const start = isRow ? e.clientX : e.clientY;
   const startSizes = node.sizes.slice();
-  const idx = node.children.findIndex((c) => c === node.children[0]);
   const before = startSizes[0];
-  // 目前只支持两个子节点的简单拖拽
   const divider = e.currentTarget;
   divider.classList.add('dragging');
   const onMove = (ev) => {
