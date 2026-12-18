@@ -29,7 +29,7 @@ DEFAULT_CONFIG = {
     "port": 8787,
     "retention_minutes": 60,
     "idle_threshold_seconds": 3.0,
-    "poll_interval": 1.0,
+    "poll_interval": 0.5,
     "report_ttl_seconds": 10.0,
     "quiet_hours": None,  # {"start": "23:00", "end": "08:00"}
     "notifications": {"desktop": True, "webhook_url": None, "slack_webhook_url": None},

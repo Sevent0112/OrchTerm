@@ -6,7 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -52,7 +52,7 @@ def create_app(service: Service | None = None) -> FastAPI:
         stop = asyncio.Event()
 
         async def poll_loop():
-            interval = max(0.3, float(svc.cfg.get("poll_interval", 1.0)))
+            interval = max(0.15, float(svc.cfg.get("poll_interval", 0.5)))
             last = -1
             while not stop.is_set():
                 try:
@@ -62,33 +62,40 @@ def create_app(service: Service | None = None) -> FastAPI:
                         hub.publish({"version": svc.version})
                 except Exception:
                     pass
-                await asyncio.sleep(interval)
+                await asyncio.to_thread(svc.refresh_event.wait, interval)
+                svc.refresh_event.clear()
 
         poll_task = asyncio.create_task(poll_loop())
 
         sock_path = attach_socket_path()
-        sock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            sock_path.unlink()
-        except OSError:
-            pass
-        unix_server = await asyncio.start_unix_server(
-            lambda r, w: handle_attach(svc, r, w), path=str(sock_path)
-        )
+        unix_server = None
+        if not getattr(asyncio, "WindowsProactorEventLoopPolicy", None) or os.name != "nt":
+            try:
+                sock_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    sock_path.unlink()
+                except OSError:
+                    pass
+                unix_server = await asyncio.start_unix_server(
+                    lambda r, w: handle_attach(svc, r, w), path=str(sock_path)
+                )
+            except (OSError, NotImplementedError):
+                unix_server = None
         try:
             yield
         finally:
             stop.set()
             poll_task.cancel()
-            unix_server.close()
-            try:
-                await unix_server.wait_closed()
-            except Exception:
-                pass
-            try:
-                sock_path.unlink()
-            except OSError:
-                pass
+            if unix_server is not None:
+                unix_server.close()
+                try:
+                    await unix_server.wait_closed()
+                except Exception:
+                    pass
+                try:
+                    sock_path.unlink()
+                except OSError:
+                    pass
             svc.store.close()
 
     app = FastAPI(title="OrchTerm", version="0.5.0", lifespan=lifespan)
@@ -252,6 +259,179 @@ def create_app(service: Service | None = None) -> FastAPI:
         body = await request.json()
         ok = await asyncio.to_thread(svc().terminal_resize, target, int(body.get("cols") or 120), int(body.get("rows") or 32))
         return _result(ok, "ok" if ok else "终端不存在")
+
+    @app.websocket("/ws/terminals/{target:path}")
+    async def terminal_ws(websocket: WebSocket, target: str):
+        await websocket.accept()
+        term = svc().terminal(target)
+        if term is None or not term.alive:
+            await websocket.send_json({"t": "closed", "message": "终端不存在或已结束"})
+            await websocket.close()
+            return
+
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        send_lock = asyncio.Lock()
+
+        def on_output(data: bytes) -> None:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+        term.subscribe(on_output)
+        state = {
+            "scroll": 0, "rich": None, "cols": 0, "rows": 0,
+            "cursor": None, "title": None, "alive": None,
+        }
+
+        async def send(message: dict) -> None:
+            async with send_lock:
+                await websocket.send_json(message)
+
+        async def send_full(scroll: int) -> None:
+            snap = term.snapshot(scroll=scroll)
+            state.update(scroll=snap["scroll"], rich=snap["rich"], cols=snap["cols"],
+                         rows=snap["rows"], cursor=snap["cursor"], title=snap["title"],
+                         alive=snap["alive"])
+            await send({"t": "snap", **snap})
+
+        async def push() -> None:
+            if state["scroll"] != 0:
+                return
+            snap = term.snapshot(0)
+            size_changed = (state["rich"] is None or snap["cols"] != state["cols"]
+                            or snap["rows"] != state["rows"])
+            if size_changed:
+                await send_full(0)
+                return
+            diffs = [[i, row] for i, row in enumerate(snap["rich"]) if row != state["rich"][i]]
+            meta_changed = (snap["cursor"] != state["cursor"] or snap["title"] != state["title"]
+                            or snap["alive"] != state["alive"])
+            if not diffs and not meta_changed:
+                return
+            state.update(rich=snap["rich"], cursor=snap["cursor"], title=snap["title"], alive=snap["alive"])
+            await send({"t": "diff", "rows": diffs, "cursor": snap["cursor"],
+                        "title": snap["title"], "alive": snap["alive"], "max_scroll": snap["max_scroll"]})
+
+        async def sender() -> None:
+            await send_full(0)
+            while True:
+                await event.wait()
+                event.clear()
+                await asyncio.sleep(0.012)
+                event.clear()
+                await push()
+
+        async def receiver() -> None:
+            while True:
+                msg = await websocket.receive_json()
+                op = msg.get("op")
+                if op == "input":
+                    data = msg.get("data") or ""
+                    if data:
+                        if state["scroll"]:
+                            await send_full(0)
+                        term.write(data.encode())
+                elif op == "key":
+                    if state["scroll"]:
+                        await send_full(0)
+                    try:
+                        term.send_keys(msg.get("key") or "")
+                    except (ValueError, RuntimeError, OSError):
+                        pass
+                elif op == "paste":
+                    if state["scroll"]:
+                        await send_full(0)
+                    try:
+                        term.paste_text(msg.get("text") or "")
+                    except (RuntimeError, OSError):
+                        pass
+                elif op == "resize":
+                    term.resize(int(msg.get("cols") or 120), int(msg.get("rows") or 32))
+                elif op == "scroll":
+                    await send_full(int(msg.get("scroll") or 0))
+                elif op == "refresh":
+                    await send_full(state["scroll"])
+
+        tasks = [asyncio.create_task(sender()), asyncio.create_task(receiver())]
+        try:
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                if not t.cancelled():
+                    t.exception()
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            term.unsubscribe(on_output)
+            for t in tasks:
+                t.cancel()
+
+    @app.websocket("/ws/raw/{target}")
+    async def terminal_ws_raw(websocket: WebSocket, target: str):
+        """CLI 附加用的原始字节流（Windows 上替代 Unix socket）。"""
+        await websocket.accept()
+        term = svc().terminal(target)
+        if term is None or not term.alive:
+            await websocket.send_json({"ok": False, "error": "终端不存在或已结束"})
+            await websocket.close()
+            return
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=500)
+
+        def on_output(data: bytes) -> None:
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, data)
+            except (RuntimeError, asyncio.QueueFull):
+                pass
+
+        term.subscribe(on_output)
+        await websocket.send_json({"ok": True, "id": term.id, "name": term.name,
+                                   "cols": term.cols, "rows": term.rows})
+        buf = term.replay()
+        if buf:
+            await websocket.send_bytes(buf)
+
+        async def pump_out() -> None:
+            while True:
+                data = await q.get()
+                if not data:
+                    await websocket.close()
+                    return
+                await websocket.send_bytes(data)
+
+        async def pump_in() -> None:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    return
+                if msg.get("text") is not None:
+                    try:
+                        ctl = json.loads(msg["text"])
+                    except Exception:
+                        continue
+                    if ctl.get("op") == "resize":
+                        term.resize(int(ctl.get("cols") or 120), int(ctl.get("rows") or 32))
+                elif msg.get("bytes"):
+                    try:
+                        term.write(msg["bytes"])
+                    except (RuntimeError, OSError):
+                        return
+
+        tasks = [asyncio.create_task(pump_out()), asyncio.create_task(pump_in())]
+        try:
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                if not t.cancelled():
+                    t.exception()
+        finally:
+            term.unsubscribe(on_output)
+            for t in tasks:
+                t.cancel()
 
     @app.get("/api/terminals/{target:path}/screen")
     async def terminal_screen(target: str, scroll: int = Query(0)):

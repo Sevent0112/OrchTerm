@@ -7,14 +7,11 @@
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="topbar-inner">
+<div class="app">
+  <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
-      <div>
-        <div class="brand-name">OrchTerm</div>
-        <div class="brand-sub">多 Agent 终端工作台</div>
-      </div>
+      <div class="brand-name">OrchTerm</div>
     </div>
     <nav class="summary" id="summary" aria-label="状态汇总"></nav>
     <div class="top-actions">
@@ -25,53 +22,41 @@
       <button class="ghost-btn" id="btn-export" title="导出 (e)">导出</button>
       <button class="ghost-btn" id="btn-help" title="快捷键 (?)">帮助</button>
     </div>
-  </div>
-</header>
+  </header>
 
-<main class="page">
-  <section class="workspace">
-    <div class="toolbar">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="agents" role="tab">Agent 会话</button>
-        <button class="tab" data-tab="terminals" role="tab">终端</button>
-      </div>
-      <div class="toolbar-right">
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-tools">
         <div class="search">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="search" type="text" placeholder="搜索目录、标签或类型  /" autocomplete="off">
         </div>
-        <select id="filter-agent" title="按 Agent 类型过滤"><option value="">全部类型</option></select>
-        <select id="filter-group" title="按任务组过滤"><option value="">全部任务组</option></select>
-        <button class="primary-btn" id="btn-new-terminal" title="新建托管终端">＋ 新建终端</button>
-      </div>
-    </div>
-
-    <div id="agents-view">
-      <div class="list-card">
-        <div class="list-head" id="list-head">
-          <div class="col col-status sortable" data-sort="status">状态</div>
-          <div class="col col-agent sortable" data-sort="agent">Agent 类型</div>
-          <div class="col col-name sortable" data-sort="cwd">标签 / 工作目录</div>
-          <div class="col col-loc sortable" data-sort="location">终端位置</div>
-          <div class="col col-time sortable" data-sort="last_activity">最后活动</div>
-          <div class="col col-src sortable" data-sort="source">来源</div>
+        <div class="sidebar-filters">
+          <select id="filter-agent" title="按 Agent 类型过滤"><option value="">全部类型</option></select>
+          <select id="filter-group" title="按任务组过滤"><option value="">全部任务组</option></select>
         </div>
-        <div class="list-body" id="session-list"></div>
       </div>
-    </div>
-
-    <div id="terminals-view" hidden>
-      <div class="list-card">
-        <div class="term-list-head">
-          <div>名称</div><div>状态</div><div>工作目录</div><div>启动时间</div><div></div>
-        </div>
-        <div id="terminal-list"></div>
+      <div class="sidebar-cols">
+        <span>Agent 会话</span>
+        <button class="mini-btn" id="btn-new-terminal" title="新建托管终端 (n)">＋ 新终端</button>
       </div>
-    </div>
-  </section>
+      <div class="agent-scroll">
+        <div class="agent-list" id="session-list"></div>
+        <div class="term-list" id="terminal-list" hidden></div>
+        <div class="detail" id="detail" aria-label="会话详情"></div>
+      </div>
+    </aside>
 
-  <aside class="detail" id="detail" aria-label="会话详情"></aside>
-</main>
+    <main class="workspace">
+      <div class="window-bar" id="window-bar"></div>
+      <div class="workspace-body" id="workspace-body"></div>
+      <div class="workspace-empty" id="workspace-empty">
+        <div class="empty-title">还没有打开的终端</div>
+        <div class="empty-sub">点击左侧会话的「打开终端」，或在任意窗格中分屏 / 新建终端。</div>
+      </div>
+    </main>
+  </div>
+</div>
 
 <div id="context-menu" class="context-menu" hidden></div>
 
@@ -83,22 +68,6 @@
     </div>
     <div class="modal-body" id="modal-body"></div>
     <div class="modal-foot" id="modal-foot"></div>
-  </div>
-</div>
-
-<div id="terminal-overlay" class="terminal-overlay" hidden>
-  <div class="terminal-window">
-    <div class="terminal-bar">
-      <div class="terminal-title"><span class="term-dot"></span><span id="terminal-name">终端</span><span id="terminal-agent" class="terminal-agent" hidden></span></div>
-      <div class="terminal-hint">点击终端区域直接输入 · 滚轮回看历史 · 双击 Esc 关闭</div>
-      <button class="term-btn" id="terminal-copy" title="复制当前屏幕文本">复制</button>
-      <button class="icon-btn terminal-close" id="terminal-close" aria-label="关闭终端">✕</button>
-    </div>
-    <div class="terminal-screen" id="terminal-screen" tabindex="0">
-      <pre id="terminal-text"></pre>
-      <div id="terminal-scroll-hint" class="terminal-scroll-hint" hidden></div>
-    </div>
-    <textarea id="terminal-input" class="terminal-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
   </div>
 </div>
 

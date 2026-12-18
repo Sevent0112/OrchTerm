@@ -42,6 +42,15 @@ class _Candidate:
     ancestors: list[int]
 
 
+def _getpgid(pid: int) -> int | None:
+    if not hasattr(os, "getpgid"):
+        return None
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return None
+
+
 def _proc_candidate(proc: psutil.Process, agent_type: str, with_ancestors: bool = True) -> _Candidate | None:
     try:
         info = proc.as_dict(attrs=["pid", "name", "cmdline", "create_time", "status"])
@@ -51,12 +60,9 @@ def _proc_candidate(proc: psutil.Process, agent_type: str, with_ancestors: bool 
         return None
     try:
         tty = proc.terminal()
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
+    except Exception:
         tty = None
-    try:
-        pgid = os.getpgid(info["pid"])
-    except OSError:
-        pgid = None
+    pgid = _getpgid(info["pid"])
     try:
         cwd = proc.cwd()
     except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -77,6 +83,8 @@ def _proc_candidate(proc: psutil.Process, agent_type: str, with_ancestors: bool 
 
 
 def _tty_foreground_pgid(tty: str) -> int | None:
+    if not hasattr(os, "tcgetpgrp"):
+        return None
     path = tty if tty.startswith("/") else f"/dev/{tty}"
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOCTTY)
@@ -94,6 +102,8 @@ def _group_ttys(cands: list[_Candidate]) -> list[list[_Candidate]]:
     fg_cache: dict[str, int | None] = {}
     groups: dict[tuple, list[_Candidate]] = {}
     for c in cands:
+        if not c.tty:
+            continue
         if c.tty not in fg_cache:
             fg_cache[c.tty] = _tty_foreground_pgid(c.tty)
         fg = fg_cache[c.tty]

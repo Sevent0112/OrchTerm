@@ -92,6 +92,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         with self._lock:
             self._migrate()
+            self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(SCHEMA)
             self._db.commit()
 

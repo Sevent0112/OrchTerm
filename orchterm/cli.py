@@ -8,11 +8,13 @@ import signal
 import socket
 import subprocess
 import sys
-import termios
 import threading
 import time
-import tty
 from pathlib import Path
+
+if os.name != "nt":
+    import termios
+    import tty
 
 import httpx
 import psutil
@@ -46,9 +48,16 @@ def ensure_daemon(cfg: dict) -> None:
     home = home_dir()
     (home / "runtime").mkdir(parents=True, exist_ok=True)
     log = open(home / "runtime" / "daemon.log", "a")
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                   | getattr(subprocess, "DETACHED_PROCESS", 0)
+                                   | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    else:
+        kwargs["start_new_session"] = True
     subprocess.Popen(
         [sys.executable, "-m", "orchterm", "serve", "--daemon"],
-        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+        stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kwargs,
     )
     deadline = time.time() + 10
     while time.time() < deadline:
@@ -115,8 +124,104 @@ def _readline(sock: socket.socket) -> bytes:
     return bytes(buf)
 
 
+def attach_terminal_windows(target: str, cfg: dict) -> int:
+    """Windows 下通过 WebSocket 原始字节流附加终端。"""
+    import msvcrt
+
+    try:
+        from websockets.sync.client import connect
+    except ImportError:
+        print("需要 websockets 库：pip install websockets", file=sys.stderr)
+        return 1
+    try:
+        cols, rows = os.get_terminal_size().columns, os.get_terminal_size().lines
+    except OSError:
+        cols, rows = 120, 32
+    ws_url = base_url(cfg).replace("http://", "ws://").replace("https://", "wss://")
+    ws_url += f"/ws/raw/{target}"
+    try:
+        ws = connect(ws_url, max_size=None, open_timeout=5)
+    except Exception as e:
+        print(f"无法连接到 OrchTerm 服务: {e}", file=sys.stderr)
+        return 1
+    try:
+        hello = json.loads(ws.recv(timeout=5))
+    except Exception:
+        ws.close()
+        print("服务返回异常", file=sys.stderr)
+        return 1
+    if not hello.get("ok"):
+        ws.close()
+        print(hello.get("error") or "无法附加终端", file=sys.stderr)
+        return 1
+    ws.send(json.dumps({"op": "resize", "cols": cols, "rows": rows}))
+
+    stop = threading.Event()
+
+    def send_resize(*_):
+        try:
+            sz = os.get_terminal_size()
+            ws.send(json.dumps({"op": "resize", "cols": sz.columns, "rows": sz.lines}))
+        except Exception:
+            pass
+
+    def read_stdin():
+        pending = False
+        try:
+            while not stop.is_set():
+                if not msvcrt.kbhit():
+                    time.sleep(0.01)
+                    continue
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    second = msvcrt.getwch()
+                    seq = {"H": "A", "P": "B", "M": "C", "K": "D"}.get(second)
+                    if seq:
+                        ws.send(b"\x1b[" + seq.encode())
+                    continue
+                if pending:
+                    pending = False
+                    if ch == "d":
+                        stop.set()
+                        return
+                    ws.send(b"\x02" + ch.encode())
+                elif ch == "\x02":
+                    pending = True
+                else:
+                    data = ch.encode("utf-8")
+                    ws.send(data)
+        except Exception:
+            pass
+        stop.set()
+
+    threading.Thread(target=read_stdin, daemon=True).start()
+    try:
+        while not stop.is_set():
+            try:
+                data = ws.recv(timeout=0.5)
+            except TimeoutError:
+                continue
+            except Exception:
+                break
+            out = data.encode("utf-8") if isinstance(data, str) else data
+            try:
+                os.write(sys.stdout.fileno(), out)
+            except OSError:
+                break
+    finally:
+        stop.set()
+        try:
+            ws.close()
+        except Exception:
+            pass
+    print(f"\r\n[已分离自 {hello.get('name')}，会话仍在后台运行。重新进入：orchterm attach {hello.get('name')}]")
+    return 0
+
+
 def attach_terminal(target: str, cfg: dict) -> int:
     ensure_daemon(cfg)
+    if os.name == "nt":
+        return attach_terminal_windows(target, cfg)
     sock_path = home_dir() / "runtime" / "orchterm.sock"
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:

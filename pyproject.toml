@@ -7,7 +7,11 @@ name = "orchterm"
 version = "0.5.0"
 description = "OrchTerm — 自带托管终端的多 Agent 工作台（终端本体 + Web 工作台）"
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "psutil>=5.9", "httpx>=0.27", "pyte>=0.8"]
+dependencies = [
+    "fastapi>=0.110", "uvicorn>=0.29", "psutil>=5.9", "httpx>=0.27", "pyte>=0.8",
+    "websockets>=12",
+    "pywinpty>=2.0; sys_platform == 'win32'",
+]
 
 [project.scripts]
 orchterm = "orchterm.cli:main"

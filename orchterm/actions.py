@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import fcntl
 import os
 import signal
-import termios
 import time
 
 import psutil
@@ -22,6 +20,11 @@ def _terminal_for(sess: Session, terminals):
 
 def _tty_inject(tty: str, text: str) -> tuple[bool, str]:
     """向外部终端注入输入（TIOCSTI，需要内核与权限允许）。"""
+    if os.name == "nt":
+        return False, "Windows 上无法向外部终端注入输入；可改用 OrchTerm 托管终端，或使用中断/终止"
+    import fcntl
+    import termios
+
     path = tty if tty.startswith("/") else f"/dev/{tty}"
     tiocsti = getattr(termios, "TIOCSTI", 0x5412)
     try:
@@ -65,6 +68,14 @@ def interrupt(sess: Session, terminals=None) -> tuple[bool, str]:
             return True, "已发送中断信号"
         except Exception as e:
             return False, f"中断失败: {e}"
+    if os.name == "nt":
+        try:
+            proc = psutil.Process(sess.pid)
+            for p in [proc] + proc.children(recursive=True):
+                p.terminate()
+        except (psutil.Error, OSError) as e:
+            return False, f"中断失败: {e}"
+        return True, "已发送中断信号"
     try:
         if sess.pgid:
             os.killpg(sess.pgid, signal.SIGINT)

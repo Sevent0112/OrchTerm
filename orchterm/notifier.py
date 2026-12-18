@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import threading
@@ -44,12 +45,13 @@ def desktop_notify(title: str, body: str) -> None:
         except OSError:
             pass
     # 终端 OSC 9 通知作为兜底
-    try:
-        with open("/dev/tty", "w") as tty:
-            tty.write(f"\x1b]9;{title}: {body}\x07")
-            tty.flush()
-    except OSError:
-        pass
+    if os.name != "nt":
+        try:
+            with open("/dev/tty", "w") as tty:
+                tty.write(f"\x1b]9;{title}: {body}\x07")
+                tty.flush()
+        except OSError:
+            pass
 
 
 def notify_waiting(cfg: dict, sess: Session, now: datetime | None = None) -> None:

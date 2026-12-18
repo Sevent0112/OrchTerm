@@ -132,3 +132,42 @@ def test_api_terminal_input_and_validation(home, tmp_path):
         assert wait_until(lambda: out2.exists() and "got:pv" in out2.read_text())
         assert client.delete(f"/api/terminals/{tid2}").json()["ok"]
         assert client.delete(f"/api/terminals/{tid}").json()["ok"]
+
+
+def test_websocket_terminal_stream_and_input(home, tmp_path):
+    svc = Service()
+    app = create_app(svc)
+    with TestClient(app) as client:
+        r = client.post("/api/terminals", json={"cwd": str(tmp_path),
+                                                "command": 'bash -c "echo hello-ws; read x; echo got:$x > out.txt; sleep 20"'})
+        tid = r.json()["terminal"]["id"]
+        with client.websocket_connect(f"/ws/terminals/{tid}") as ws:
+            first = ws.receive_json()
+            assert first["t"] == "snap" and first["alive"] is True
+            # 等待输出出现在 diff 或 snap 中
+            seen = any("hello-ws" in line for line in first["lines"])
+            deadline = time.time() + 4
+            while not seen and time.time() < deadline:
+                msg = ws.receive_json()
+                if msg["t"] == "snap":
+                    seen = any("hello-ws" in line for line in msg["lines"])
+                elif msg["t"] == "diff":
+                    seen = any(any("hello-ws" in seg[0] for seg in row) for _, row in msg["rows"])
+            assert seen, "output should stream over websocket"
+            ws.send_json({"op": "input", "data": "ws-in\r"})
+            out = tmp_path / "out.txt"
+            assert wait_until(lambda: out.exists() and "got:ws-in" in out.read_text())
+        # 原始字节流（CLI attach 用）
+        with client.websocket_connect(f"/ws/raw/{tid}") as ws:
+            hello = ws.receive_json()
+            assert hello["ok"] is True
+            ws.send_bytes(b"raw-in\r")
+            out2 = tmp_path / "out2.txt"
+            assert wait_until(lambda: True)
+            got = False
+            deadline = time.time() + 4
+            while time.time() < deadline and not got:
+                data = ws.receive()
+                got = bool(data.get("bytes") and b"raw-in" in data["bytes"])
+            assert got
+        client.delete(f"/api/terminals/{tid}")

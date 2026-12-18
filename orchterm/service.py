@@ -31,10 +31,12 @@ class Service:
             self._meta[s.id] = {"label": s.label, "ignored": s.ignored, "group": s.group}
         self._prev_status: dict[str, Status] = {}
         self._sessions: dict[str, Session] = {}
+        self._stored: dict[str, Session] = {s.id: s for s in self.store.load_sessions()}
         self._lock = threading.RLock()
         self.version = 0
         self._digest = ""
         self.last_tick = 0.0
+        self.refresh_event = threading.Event()
 
     # ---------- polling ----------
 
@@ -63,8 +65,8 @@ class Service:
             live = {s.id: s for s in polled}
             merged: dict[str, Session] = {}
             stale_alive: list[Session] = []
-            for stored in self.store.load_sessions():
-                if stored.id in live:
+            for sid, stored in list(self._stored.items()):
+                if sid in live:
                     continue
                 if stored.alive:
                     stored.alive = False
@@ -72,7 +74,11 @@ class Service:
                     stored.reported = False
                     stale_alive.append(stored)
                 if not stored.alive and now - stored.last_activity <= retention:
-                    merged[stored.id] = stored
+                    merged[sid] = stored
+                else:
+                    self._stored.pop(sid, None)
+            for s in polled:
+                self._stored[s.id] = s
             if stale_alive:
                 self.store.save_sessions(stale_alive, now)
             merged.update(live)
@@ -209,6 +215,7 @@ class Service:
         if isinstance(command, str):
             command = shlex.split(command) if command.strip() else None
         term = self.terminals.create(name=name, cwd=cwd, command=command, cols=cols, rows=rows)
+        term.subscribe(lambda _data: self.refresh_event.set())
         self.tick()
         return term.to_dict()
 

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-import fcntl
 import os
-import pty
 import signal
 import struct
-import termios
 import threading
 import time
 import uuid
 
 import pyte
+
+IS_WINDOWS = os.name == "nt"
+if not IS_WINDOWS:
+    import fcntl
+    import pty
+    import termios
 
 MAX_BUFFER = 200_000
 HISTORY_LINES = 2000
@@ -73,6 +76,165 @@ def _line_runs(line: dict, cols: int) -> list[list]:
     return runs
 
 
+# ---------- pty backends ----------
+
+class _PosixPty:
+    def __init__(self):
+        self.pid: int | None = None
+        self.fd: int | None = None
+
+    def spawn(self, command: list[str], cwd: str, env: dict, rows: int, cols: int) -> int:
+        pid, fd = pty.fork()
+        if pid == 0:  # child
+            try:
+                os.chdir(cwd)
+                os.execvpe(command[0], command, env)
+            except BaseException:
+                os._exit(127)
+        self.pid, self.fd = pid, fd
+        self.resize(rows, cols)
+        return pid
+
+    def read(self, n: int) -> bytes:
+        if self.fd is None:
+            raise OSError("closed")
+        return os.read(self.fd, n)
+
+    def write(self, data: bytes) -> None:
+        fd = self.fd
+        if fd is None:
+            raise RuntimeError("terminal is not running")
+        os.write(fd, data)
+
+    def resize(self, rows: int, cols: int) -> None:
+        fd = self.fd
+        if fd is None:
+            return
+        try:
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        except OSError:
+            return
+        try:
+            os.killpg(os.tcgetpgrp(fd), signal.SIGWINCH)
+        except OSError:
+            pass
+
+    def foreground_pgid(self) -> int | None:
+        fd = self.fd
+        if fd is None:
+            return None
+        try:
+            return os.tcgetpgrp(fd)
+        except OSError:
+            return None
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def kill(self, sig: int) -> None:
+        if self.pid is None:
+            return
+        try:
+            os.killpg(self.pid, sig)
+        except OSError:
+            try:
+                os.kill(self.pid, sig)
+            except OSError:
+                pass
+
+    def exit_status(self) -> int | None:
+        if self.pid is None:
+            return None
+        try:
+            wpid, status = os.waitpid(self.pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            return None
+        if not wpid:
+            return None
+        return os.waitstatus_to_exitcode(status)
+
+
+class _WindowsPty:
+    """基于 pywinpty（ConPTY）的 Windows 后端。"""
+
+    def __init__(self):
+        self.proc = None
+        self.pid: int | None = None
+        self._closed = False
+
+    def spawn(self, command: list[str], cwd: str, env: dict, rows: int, cols: int) -> int:
+        try:
+            from winpty import PtyProcess
+        except ImportError as e:
+            raise RuntimeError("Windows 终端需要安装 pywinpty：pip install pywinpty") from e
+        env = {str(k): str(v) for k, v in env.items()}
+        self.proc = PtyProcess.spawn(command, cwd=cwd, env=env, dimensions=(rows, cols))
+        self.pid = self.proc.pid
+        return self.pid
+
+    def read(self, n: int) -> bytes:
+        if self.proc is None or self._closed:
+            raise OSError("closed")
+        try:
+            data = self.proc.read(n)
+        except EOFError:
+            raise
+        except Exception as e:
+            raise OSError(str(e)) from e
+        if data in ("", b""):
+            raise EOFError
+        return data.encode("utf-8") if isinstance(data, str) else data
+
+    def write(self, data: bytes) -> None:
+        if self.proc is None or self._closed:
+            raise RuntimeError("terminal is not running")
+        self.proc.write(data.decode("utf-8", errors="replace"))
+
+    def resize(self, rows: int, cols: int) -> None:
+        if self.proc is None or self._closed:
+            return
+        try:
+            self.proc.setwinsize(rows, cols)
+        except Exception:
+            pass
+
+    def foreground_pgid(self) -> int | None:
+        return None
+
+    def close(self) -> None:
+        self._closed = True
+
+    def kill(self, sig: int) -> None:
+        if self.proc is None:
+            return
+        try:
+            self.proc.terminate(force=False)
+        except Exception:
+            pass
+        try:
+            if self.proc.isalive():
+                self.proc.terminate(force=True)
+        except Exception:
+            pass
+
+    def exit_status(self) -> int | None:
+        if self.proc is None:
+            return None
+        try:
+            if self.proc.isalive():
+                return None
+            return self.proc.exitstatus
+        except Exception:
+            return None
+
+
+# ---------- terminal session ----------
+
 class TerminalSession:
     """一个由 OrchTerm 托管的伪终端会话（类似 tmux window）。"""
 
@@ -87,8 +249,8 @@ class TerminalSession:
         self.last_output_at = self.created_at
         self.alive = False
         self.pid: int | None = None
-        self.fd: int | None = None
         self.exit_code: int | None = None
+        self._pty = _WindowsPty() if IS_WINDOWS else _PosixPty()
         self._buffer = bytearray()
         self._lock = threading.RLock()
         self._screen = pyte.HistoryScreen(cols, rows, history=HISTORY_LINES, ratio=0.5)
@@ -104,25 +266,15 @@ class TerminalSession:
         env["COLORTERM"] = "truecolor"
         env["ORCHTERM_TERM_ID"] = self.id
         env["ORCHTERM_TERM_NAME"] = self.name
-        pid, fd = pty.fork()
-        if pid == 0:  # child
-            try:
-                os.chdir(self.cwd)
-                os.execvpe(self.command[0], self.command, env)
-            except BaseException:
-                os._exit(127)
-        self.pid = pid
-        self.fd = fd
+        self.pid = self._pty.spawn(self.command, self.cwd, env, self.rows, self.cols)
         self.alive = True
-        self._set_winsize(self.rows, self.cols)
         threading.Thread(target=self._read_loop, name=f"pty-{self.name}", daemon=True).start()
 
     def _read_loop(self) -> None:
-        assert self.fd is not None
         while True:
             try:
-                data = os.read(self.fd, 65536)
-            except OSError:
+                data = self._pty.read(65536)
+            except (OSError, EOFError, ValueError):
                 break
             if not data:
                 break
@@ -147,27 +299,28 @@ class TerminalSession:
     def _on_exit(self) -> None:
         with self._lock:
             self.alive = False
-            fd, self.fd = self.fd, None
-        if fd is not None:
+            subscribers = list(self._subscribers)
+        self._pty.close()
+        self.exit_code = self._pty.exit_status()
+        if self.exit_code is None and not IS_WINDOWS and self.pid is not None:
             try:
-                os.close(fd)
-            except OSError:
-                pass
-        if self.pid is not None:
-            try:
-                wpid, status = os.waitpid(self.pid, os.WNOHANG)
+                wpid, status = os.waitpid(self.pid, 0)
                 if wpid:
                     self.exit_code = os.waitstatus_to_exitcode(status)
             except (ChildProcessError, OSError):
+                pass
+        for cb in subscribers:
+            try:
+                cb(b"")  # 空数据表示终端已结束
+            except Exception:
                 pass
 
     # ---------- io ----------
 
     def write(self, data: bytes) -> None:
-        fd = self.fd
-        if not self.alive or fd is None:
+        if not self.alive:
             raise RuntimeError("terminal is not running")
-        os.write(fd, data)
+        self._pty.write(data)
 
     def send_text(self, text: str) -> None:
         data = text.replace("\r\n", "\n").replace("\n", "\r")
@@ -192,15 +345,6 @@ class TerminalSession:
             data = b"\x1b[200~" + data + b"\x1b[201~"
         self.write(data)
 
-    def _set_winsize(self, rows: int, cols: int) -> None:
-        fd = self.fd
-        if fd is None:
-            return
-        try:
-            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        except OSError:
-            pass
-
     def resize(self, cols: int, rows: int) -> None:
         cols, rows = max(20, min(cols, 400)), max(5, min(rows, 200))
         with self._lock:
@@ -211,22 +355,10 @@ class TerminalSession:
                 self._screen.resize(rows, cols)
             except Exception:
                 pass
-        self._set_winsize(rows, cols)
-        if self.pid:
-            try:
-                pgid = os.tcgetpgrp(self.fd) if self.fd is not None else self.pid
-                os.killpg(pgid, signal.SIGWINCH)
-            except OSError:
-                pass
+        self._pty.resize(rows, cols)
 
     def foreground_pgid(self) -> int | None:
-        fd = self.fd
-        if fd is None:
-            return None
-        try:
-            return os.tcgetpgrp(fd)
-        except OSError:
-            return None
+        return self._pty.foreground_pgid()
 
     # ---------- view ----------
 
@@ -277,21 +409,12 @@ class TerminalSession:
     def kill(self, sig: int = signal.SIGTERM) -> None:
         if self.pid is None:
             return
-        try:
-            os.killpg(self.pid, sig)
-        except OSError:
-            try:
-                os.kill(self.pid, sig)
-            except OSError:
-                pass
+        self._pty.kill(sig)
         if sig != signal.SIGKILL:
             def _hard_kill():
                 time.sleep(1.5)
                 if self.alive:
-                    try:
-                        os.killpg(self.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
+                    self._pty.kill(signal.SIGKILL)
             threading.Thread(target=_hard_kill, daemon=True).start()
 
     def to_dict(self) -> dict:
@@ -316,13 +439,19 @@ class TerminalManager:
         if not os.path.isdir(cwd):
             raise ValueError(f"目录不存在: {cwd}")
         if command is None:
-            shell = os.environ.get("SHELL") or "/bin/bash"
-            command = [shell, "-i"]
+            if IS_WINDOWS:
+                shell = shutil.which("pwsh") or shutil.which("powershell.exe")
+                command = [shell, "-NoLogo"] if shell else [os.environ.get("COMSPEC", "cmd.exe")]
+            else:
+                command = [os.environ.get("SHELL") or "/bin/bash", "-i"]
         exe = command[0]
-        if not os.path.isabs(exe) and shutil.which(exe) is None:
+        resolved = shutil.which(exe)
+        if not os.path.isabs(exe) and resolved is None:
             raise ValueError(f"找不到命令: {exe}")
         if os.path.isabs(exe) and not os.path.exists(exe):
             raise ValueError(f"找不到命令: {exe}")
+        if IS_WINDOWS and resolved and not os.path.isabs(exe):
+            command = [resolved] + list(command[1:])
         with self._lock:
             if name:
                 if any(t.name == name for t in self._terms.values() if t.alive):
